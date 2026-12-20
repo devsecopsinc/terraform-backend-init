@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+src=$(cd "$(dirname "$0")/.." && pwd)
 emulator="$HOME/.aws/emulator/9297"
 export AWS_ENDPOINT_URL=https://127.0.0.1:9297 AWS_CA_BUNDLE="$emulator/ca.pem"
 export AWS_SHARED_CREDENTIALS_FILE="$emulator/emulator_credentials"
 export AWS_EC2_METADATA_DISABLED=true AWS_PAGER="" TF_INPUT=0
 unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
 unset AWS_REGION AWS_DEFAULT_REGION AWS_PROFILE TARGET_ENV TF_WORKSPACE
-aws-emulator --telemetry off >/tmp/emulator.log 2>&1 &
+# CI starts the emulator before this script
+[[ -f "$AWS_CA_BUNDLE" ]] || aws-emulator --telemetry off >/tmp/emulator.log 2>&1 &
 aws configure set default.s3.addressing_style path
 timeout 60 bash -c 'until [[ -f $AWS_CA_BUNDLE ]] && curl -fs --cacert "$AWS_CA_BUNDLE" "$AWS_ENDPOINT_URL/__admin/health"; do sleep 1; done' >/dev/null \
   || { cat /tmp/emulator.log; exit 1; }
@@ -47,14 +49,14 @@ is()        { [[ "$2" == "$3" ]] && pass "$1" || { echo "got '$2', want '$3'"; f
 
 # Names derived from the environment
 project "$root/derived" ''
-bad "an environment is required" "TARGET_ENV" /src/init.sh
+bad "an environment is required" "TARGET_ENV" "$src/init.sh"
 export TARGET_ENV=Acme-Dev
-bad "a region is required" "AWS_REGION" /src/init.sh
+bad "a region is required" "AWS_REGION" "$src/init.sh"
 export AWS_DEFAULT_REGION=us-east-1
 suffix=$(echo acme-dev | sha256sum | cut -c-8)
 bucket="acme-dev-terraform-state-$suffix"
-ok  "derived: first run" /src/init.sh
-ok  "derived: second run" /src/init.sh
+ok  "derived: first run" "$src/init.sh"
+ok  "derived: second run" "$src/init.sh"
 is  "derived: bucket" "$(config bucket)" "$bucket"
 is  "derived: key" "$(config key)" derived/terraform.tfstate
 is  "derived: native locking" "$(config use_lockfile)" true
@@ -75,8 +77,8 @@ locals {
   key    = "not-the-backend"
 }
 TF
-ok  "fixed: first run" /src/init.sh
-ok  "fixed: second run" /src/init.sh
+ok  "fixed: first run" "$src/init.sh"
+ok  "fixed: second run" "$src/init.sh"
 is  "fixed: bucket" "$(config bucket)" shared-state
 is  "fixed: key" "$(config key)" shop/api/prod/terraform.tfstate
 is  "fixed: region" "$(config region)" us-east-1
@@ -88,9 +90,9 @@ is  "fixed: logging" "$(s3 get-bucket-logging --bucket shared-state --query Logg
 is  "fixed: SSM placeholder" "$(param /terraform/shop/api/prod)" empty
 bad "fixed: no lock table for native locking" "ResourceNotFound" aws --region us-east-1 dynamodb describe-table --table-name shared-state-lock
 ssm put-parameter --name /terraform/shop/api/prod --type SecureString --value 'x = "top-secret"' --overwrite >/dev/null
-bad "local tfvars are not overwritten" "differs from SSM" /src/init.sh
+bad "local tfvars are not overwritten" "differs from SSM" "$src/init.sh"
 rm acme-dev.tfvars
-ok  "tfvars are downloaded" /src/init.sh
+ok  "tfvars are downloaded" "$src/init.sh"
 ! grep -q top-secret "$out" && pass "values are not logged" || fail leak
 ok  "apply" terraform apply -auto-approve -var-file acme-dev.tfvars
 is  "tfvars are used" "$(terraform output -raw x)" top-secret
@@ -98,14 +100,14 @@ ok  "state is at the configured key" s3 head-object --bucket shared-state --key 
 versions() { s3 list-object-versions --bucket shared-state --prefix shop/api/prod/terraform.tfstate --query 'Versions[].VersionId' --output text; }
 before=$(versions)
 rm -r .terraform
-ok  "run against an existing state" /src/init.sh
+ok  "run against an existing state" "$src/init.sh"
 is  "existing state is not touched" "$(versions)" "$before"
 sed -i 's#shop/api/prod#shop/api/other#' main.tf; rm acme-dev.tfvars
-bad "a changed key is noticed" "Backend configuration changed" /src/init.sh
+bad "a changed key is noticed" "Backend configuration changed" "$src/init.sh"
 
 project "$root/half" '    bucket = "shared-state"
     region = "us-east-1"'
-bad "a bucket without a key is rejected" "both 'bucket' and 'key'" /src/init.sh
+bad "a bucket without a key is rejected" "both 'bucket' and 'key'" "$src/init.sh"
 
 # One block, one state per workspace
 export TF_WORKSPACE=dev
@@ -113,20 +115,20 @@ project "$root/worker" '    bucket               = "shared-state"
     workspace_key_prefix = "shop/worker"
     key                  = "terraform.tfstate"
     region               = "us-east-1"'
-ok  "workspace: init" /src/init.sh
+ok  "workspace: init" "$src/init.sh"
 is  "workspace: SSM placeholder" "$(param /terraform/shop/worker/dev)" empty
 ok  "workspace: apply" terraform apply -auto-approve
 ok  "workspace: state path" s3 head-object --bucket shared-state --key shop/worker/dev/terraform.tfstate
 unset TF_WORKSPACE
 
 # Move the state of real resources to the new backend
-mkdir "$root/example" && cd "$root/example" && cp /src/tests/example/main.tf .
+mkdir "$root/example" && cd "$root/example" && cp "$src/tests/example/main.tf" .
 ok  "move: init with a local state" terraform init
 ok  "move: create the resources" terraform apply -auto-approve
 ok  "move: nothing to change before" terraform plan -detailed-exitcode
 mv terraform.tfstate "$root/old.tfstate" && rm -r .terraform
-cp /src/tests/example/backend.tf .
-ok  "move: init the new backend" /src/init.sh
+cp "$src/tests/example/backend.tf" .
+ok  "move: init the new backend" "$src/init.sh"
 bad "move: without the state everything would be created again" "4 to add" terraform plan -detailed-exitcode
 ok  "move: push the state" terraform state push "$root/old.tfstate"
 ok  "move: nothing to change after" terraform plan -detailed-exitcode
@@ -134,7 +136,7 @@ jq '.lineage = "unrelated" | .serial = 99' "$root/old.tfstate" >"$root/unrelated
 bad "move: an unrelated state cannot replace it" "unrelated state" terraform state push "$root/unrelated.tfstate"
 rm -r .terraform && sed -i 's#key .*#key = "terraform.tfstate"\nworkspace_key_prefix = "shop/example"#' backend.tf
 export TF_WORKSPACE=dev
-ok  "move: init a workspace" /src/init.sh
+ok  "move: init a workspace" "$src/init.sh"
 ok  "move: push to a workspace" terraform state push "$root/old.tfstate"
 ok  "move: nothing to change in the workspace" terraform plan -detailed-exitcode
 unset TF_WORKSPACE
@@ -146,7 +148,7 @@ project "$root/old" '    bucket = "shared-state"
     key    = "shop/old/prod/terraform.tfstate"
     region = "us-east-1"'
 sed -i 's/use_path_style /force_path_style /; /skip_requesting_account_id/d' main.tf
-ok  "old Terraform: init" /src/init.sh
+ok  "old Terraform: init" "$src/init.sh"
 is  "old Terraform: lock table" "$(config dynamodb_table)" shared-state-lock
 ok  "old Terraform: apply" terraform apply -auto-approve
 aws --region us-east-1 dynamodb scan --table-name shared-state-lock --output json >"$out"

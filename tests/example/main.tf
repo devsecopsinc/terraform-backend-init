@@ -19,9 +19,8 @@ variable "name" {
   default     = "example"
 }
 
-resource "aws_sqs_queue" "this" {
-  name                    = "${var.name}-jobs"
-  sqs_managed_sse_enabled = true
+resource "aws_sns_topic" "this" {
+  name = "${var.name}-events"
 }
 
 resource "aws_dynamodb_table" "this" {
@@ -53,9 +52,9 @@ resource "aws_iam_role_policy" "this" {
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
-      Action   = ["dynamodb:GetItem", "sqs:ReceiveMessage"]
+      Action   = ["dynamodb:GetItem", "sns:Publish"]
       Effect   = "Allow"
-      Resource = [aws_dynamodb_table.this.arn, aws_sqs_queue.this.arn]
+      Resource = [aws_dynamodb_table.this.arn, aws_sns_topic.this.arn]
     }]
   })
 }
