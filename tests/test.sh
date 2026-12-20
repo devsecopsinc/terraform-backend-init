@@ -119,6 +119,15 @@ ok  "workspace: init" "$src/init.sh"
 is  "workspace: SSM placeholder" "$(param /terraform/shop/worker/dev)" empty
 ok  "workspace: apply" terraform apply -auto-approve
 ok  "workspace: state path" s3 head-object --bucket shared-state --key shop/worker/dev/terraform.tfstate
+worker() { s3 list-object-versions --bucket shared-state --prefix shop/worker/dev/ --query 'Versions[].VersionId' --output text; }
+before=$(worker)
+rm -r .terraform; export TF_WORKSPACE=prod
+ok  "workspace: init a second one" "$src/init.sh"
+ok  "workspace: apply in the second one" terraform apply -auto-approve
+ok  "workspace: state path of the second one" s3 head-object --bucket shared-state --key shop/worker/prod/terraform.tfstate
+rm -r .terraform; export TF_WORKSPACE=dev
+ok  "workspace: back to the first one" "$src/init.sh"
+is  "workspace: the first state is not touched" "$(worker)" "$before"
 unset TF_WORKSPACE
 
 # Move the state of real resources to the new backend

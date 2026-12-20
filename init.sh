@@ -559,12 +559,18 @@ init_backend() {
     lock_config="-backend-config=dynamodb_table=$LOCK_TABLE"
   fi
 
-  terraform init \
+  # init fails if TF_WORKSPACE names a new workspace and the bucket already has others
+  env -u TF_WORKSPACE terraform init \
     -backend-config="bucket=$BUCKET" \
     -backend-config="key=$KEY" \
     -backend-config="region=$AWS_REGION" \
     -backend-config="encrypt=true" \
     $lock_config
+
+  if [[ -n "${TF_WORKSPACE:-}" ]]; then
+    env -u TF_WORKSPACE terraform workspace select "$TF_WORKSPACE" 2>/dev/null \
+      || env -u TF_WORKSPACE terraform workspace new "$TF_WORKSPACE"
+  fi
 
   log "terraform: backend initialized."
 }

@@ -37,7 +37,7 @@ export AWS_REGION=us-east-1
 - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
   with:
     terraform_wrapper: false
-- uses: OWNER/terraform-backend-init@COMMIT_SHA # v0.0.1
+- uses: OWNER/terraform-backend-init@COMMIT_SHA # v0.0.2
   with:
     target-env: production
     working-directory: terraform
