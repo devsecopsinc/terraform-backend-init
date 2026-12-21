@@ -187,7 +187,8 @@ The caller provides:
 - `paths` filters on `push` and `pull_request`, so that other changes do not deploy. GitHub ignores them for tags, the workflow compares releases itself.
 - `.terraform-version` in `working-directory`, the Terraform version of the run.
 - `workspaces: true` when the backend keeps one state per workspace (`workspace_key_prefix`): the run uses the workspace named after the environment.
-- `.pre-commit-config.yaml`, run in the `pre-commit-terraform` image.
+- `.pre-commit-config.yaml`, run on all files with `terraform`, `tflint` and `trivy` installed. `skip` lists the hooks CI leaves out, such as `no-commit-to-branch`.
+- `prepare` for the steps the plan needs first, such as building Lambda layers. It runs in `working-directory` with AWS access and `TARGET_ENV`.
 - A GitHub environment per target with the variables `AWS_ROLE_ARN` and `AWS_REGION`. Limit `prod` to the tags `v*` and trust the role only for `repo:OWNER/REPO:environment:prod`, then only a release can assume it.
 
 ## Tests
