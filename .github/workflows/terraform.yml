@@ -1,0 +1,132 @@
+name: Terraform
+
+# Reusable deploy: pre-commit, then plan, then apply except on pull requests.
+# The caller filters its push and pull_request triggers by the Terraform paths.
+on:
+  workflow_call:
+    inputs:
+      working-directory:
+        description: Directory with the Terraform code and its .terraform-version.
+        type: string
+        default: "."
+      environment:
+        description: Environment of a manual run.
+        type: string
+        default: ""
+      dev-environment:
+        description: Environment of pushes and pull requests to main, empty to skip them.
+        type: string
+        default: dev
+      prod-environment:
+        description: Environment of release tags.
+        type: string
+        default: prod
+    secrets:
+      GH_APP_ID:
+        description: GitHub App of the github provider.
+        required: false
+      GH_APP_PRIVATE_KEY:
+        description: Private key of the GitHub App.
+        required: false
+      GH_TOKEN:
+        description: Fine-grained token of the github provider until the GitHub App is installed.
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  init:
+    runs-on: ubuntu-24.04
+    outputs:
+      target-env: ${{ steps.defaults.outputs.target-env }}
+      tf-version: ${{ steps.defaults.outputs.tf-version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .terraform-backend-init
+      - name: Set defaults
+        id: defaults
+        env:
+          MANUAL_ENV: ${{ inputs.environment }}
+          DEV_ENV: ${{ inputs.dev-environment }}
+          PROD_ENV: ${{ inputs.prod-environment }}
+          WORKING_DIRECTORY: ${{ inputs.working-directory }}
+        run: |
+          echo "tf-version=$(cat "$WORKING_DIRECTORY/.terraform-version")" >> "$GITHUB_OUTPUT"
+          echo "target-env=$(.terraform-backend-init/target-env.sh)" >> "$GITHUB_OUTPUT"
+
+  pre-commit:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Run pre-commit
+        env:
+          # tflint downloads its plugins from GitHub
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          docker run --rm -e "USERID=$(id -u):$(id -g)" -e GITHUB_TOKEN -v "$PWD:/lint" -w /lint \
+            ghcr.io/antonbabenko/pre-commit-terraform:v1.110.0@sha256:53b6bdf0fee181281c38a34a049e4fd1040aace981e2adffca78de32958290ed run --all-files
+
+  terraform:
+    needs:
+      - init
+      - pre-commit
+    if: needs.init.outputs.target-env != ''
+    runs-on: ubuntu-24.04
+    environment: ${{ needs.init.outputs.target-env }}
+    # One run at a time per environment, a queued apply waits instead of failing on the lock
+    concurrency: terraform-${{ needs.init.outputs.target-env }}
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      TARGET_ENV: ${{ needs.init.outputs.target-env }}
+      TF_IN_AUTOMATION: true
+      TF_INPUT: false
+      # Provider versions change only in a commit of .terraform.lock.hcl
+      TF_CLI_ARGS_init: -lockfile=readonly
+      HAS_GH_APP: ${{ secrets.GH_APP_ID != '' }}
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .terraform-backend-init
+      - name: Generate GitHub App token
+        id: app-token
+        if: env.HAS_GH_APP == 'true'
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          app-id: ${{ secrets.GH_APP_ID }}
+          private-key: ${{ secrets.GH_APP_PRIVATE_KEY }}
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ needs.init.outputs.tf-version }}
+          terraform_wrapper: false
+      - name: Initialize backend
+        run: '"$GITHUB_WORKSPACE/.terraform-backend-init/init.sh"'
+      - name: Terraform validate
+        run: terraform validate
+      - name: Terraform plan
+        env:
+          GITHUB_TOKEN: ${{ steps.app-token.outputs.token || secrets.GH_TOKEN }}
+        run: terraform plan -var-file="$TARGET_ENV.tfvars" -out=tfplan
+      - name: Terraform apply
+        if: github.event_name != 'pull_request'
+        env:
+          GITHUB_TOKEN: ${{ steps.app-token.outputs.token || secrets.GH_TOKEN }}
+        run: terraform apply tfplan

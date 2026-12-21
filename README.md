@@ -43,7 +43,7 @@ export AWS_REGION=us-east-1
     working-directory: terraform
 ```
 
-See [examples/deploy.yml](examples/deploy.yml) for a full workflow.
+For a whole deploy see [Reusable workflow](#reusable-workflow).
 
 ### Upload tfvars to SSM
 
@@ -145,60 +145,49 @@ aws sts get-caller-identity   # verify access
 
 ## Bootstrap module
 
-The `modules/bootstrap/` directory contains a Terraform module for GitHub Actions OIDC integration:
+The `modules/bootstrap/` directory contains a Terraform module for GitHub Actions OIDC integration, called from the Terraform code of each repository:
 
 - Keyless authentication using OIDC (no long-lived AWS keys)
-- IAM role with configurable guardrails against dangerous actions
-- Automatic GitHub repository environment and variable configuration
+- IAM role with configurable guardrails against dangerous actions, assumed only by the workflows of one GitHub environment
+- The GitHub environment with the variables of the [reusable workflow](#reusable-workflow), optionally limited to tags
 
-### Configuration
-
-```bash
-cp terraform.tfvars.example terraform.tfvars
-```
-
-Edit `terraform.tfvars` with your values:
-
-```hcl
-env = {
-  application = "acme"
-  stage       = "internal-staging"
-}
-
-region = {
-  current = "us-west-1"
-  global  = "us-east-1"
-}
-
-is_prod = false
-
-github = {
-  url            = "https://token.actions.githubusercontent.com"
-  client_id_list = ["sts.amazonaws.com"]
-  organization   = "acme-corp"
-  repositories   = ["acme-infrastructure"]
-}
-```
+The account must already have the GitHub OIDC provider. The `github` provider needs a token that can manage the repository environments in `GITHUB_TOKEN`.
 
 ### Usage
 
 ```hcl
-module "bootstrap" {
-  source = "./modules/bootstrap"
+module "ci" {
+  source = "github.com/OWNER/terraform-backend-init//modules/bootstrap?ref=COMMIT_SHA"
 
-  env     = var.env
-  region  = var.region
-  is_prod = var.is_prod
-
-  github = var.github
+  repository  = "acme/shop"
+  environment = terraform.workspace
+  deploy_tags = terraform.workspace == "prod" ? "v*" : null
 }
 ```
 
+The first apply runs locally, the workflow has no role before it.
+
 See [modules/bootstrap/README.md](modules/bootstrap/README.md) for full input reference.
 
-## GitHub Actions
+## Reusable workflow
 
-See [.github/workflows/terraform-init.yml](.github/workflows/terraform-init.yml) for a reusable workflow example.
+[.github/workflows/terraform.yml](.github/workflows/terraform.yml) runs pre-commit, then `init.sh`, `validate`, `plan` and `apply`. Pull requests only plan. [examples/deploy.yml](examples/deploy.yml) calls it.
+
+| Event | Environment |
+| --- | --- |
+| Pull request to `main` | `dev-environment`, plan only |
+| Push to `main` | `dev-environment` |
+| Tag `v1.2.3` or `v1.2.3-hotfix1` | `prod-environment`, skipped when `working-directory` has not changed since the previous release |
+| Manual run | `environment`, run `prod` from a tag |
+
+An empty `dev-environment` leaves pull requests and pushes without a plan. A failed release is retried by re-running its failed jobs: the next tag skips a release with no new changes.
+
+The caller provides:
+
+- `paths` filters on `push` and `pull_request`, so that other changes do not deploy. GitHub ignores them for tags, the workflow compares releases itself.
+- `.terraform-version` in `working-directory`, the Terraform version of the run.
+- `.pre-commit-config.yaml`, run in the `pre-commit-terraform` image.
+- A GitHub environment per target with the variables `AWS_ROLE_ARN` and `AWS_REGION`. Limit `prod` to the tags `v*` and trust the role only for `repo:OWNER/REPO:environment:prod`, then only a release can assume it.
 
 ## License
 

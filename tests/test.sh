@@ -178,4 +178,28 @@ is  "old Terraform: lock table" "$(config dynamodb_table)" shared-state-lock
 ok  "old Terraform: apply" terraform apply -auto-approve
 aws --region us-east-1 dynamodb scan --table-name shared-state-lock --output json >"$out"
 grep -q 'shared-state/shop/old/prod/terraform.tfstate-md5' "$out" && pass "old Terraform: lock table is used" || fail "lock table"
+
+# Environment of a workflow run: event, ref type, ref name, commit, base branch
+target() {
+  GITHUB_EVENT_NAME="$1" GITHUB_REF_TYPE="$2" GITHUB_REF_NAME="$3" GITHUB_SHA=$(git rev-parse "$4") GITHUB_BASE_REF="${5:-}" \
+    DEV_ENV="${DEV_ENV-dev}" PROD_ENV=prod WORKING_DIRECTORY=terraform "$src/target-env.sh"
+}
+change() { mkdir -p "$(dirname "$1")" && date +%N >>"$1" && git add -A && git -c user.name=test -c user.email=test@example.com commit -qm "$1"; }
+mkdir "$root/releases" && cd "$root/releases" && git init -q .
+change terraform/main.tf && git tag v1.0.0
+is  "target: manual run" "$(MANUAL_ENV=prod target workflow_dispatch branch feature HEAD)" prod
+is  "target: pull request to main" "$(target pull_request branch 1/merge HEAD main)" dev
+is  "target: pull request elsewhere" "$(target pull_request branch 1/merge HEAD release)" ""
+is  "target: push to main" "$(target push branch main HEAD)" dev
+is  "target: push elsewhere" "$(target push branch feature HEAD)" ""
+is  "target: no dev environment" "$(DEV_ENV="" target push branch main HEAD)" ""
+is  "target: first release" "$(target push tag v1.0.0 v1.0.0)" prod
+change app/main.py && git tag v1.1.0
+is  "target: release without Terraform changes" "$(target push tag v1.1.0 v1.1.0)" ""
+change terraform/main.tf && change app/main.py && git tag v1.2.0
+is  "target: release with Terraform changes" "$(target push tag v1.2.0 v1.2.0)" prod
+change terraform/main.tf && git tag v1.2.0-hotfix1
+is  "target: hotfix" "$(target push tag v1.2.0-hotfix1 v1.2.0-hotfix1)" prod
+git tag v1.3
+is  "target: not a release tag" "$(target push tag v1.3 v1.3)" ""
 echo "all passed"
