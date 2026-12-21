@@ -153,7 +153,7 @@ resource "github_repository_environment_deployment_policy" "tags" {
 resource "github_actions_environment_variable" "main" {
   for_each = {
     AWS_ROLE_ARN = aws_iam_role.github.arn
-    AWS_REGION   = data.aws_region.current.name
+    AWS_REGION   = data.aws_region.current.id
   }
 
   repository    = local.repository_name
