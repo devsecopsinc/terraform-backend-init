@@ -37,7 +37,7 @@ export AWS_REGION=us-east-1
 - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
   with:
     terraform_wrapper: false
-- uses: OWNER/terraform-backend-init@COMMIT_SHA # v0.0.2
+- uses: OWNER/terraform-backend-init@COMMIT_SHA # v0.0.3
   with:
     target-env: production
     working-directory: terraform
@@ -47,9 +47,11 @@ See [examples/deploy.yml](examples/deploy.yml) for a full workflow.
 
 ### Upload tfvars to SSM
 
+The first run creates the parameter with the value `empty`, which makes `plan` fail. Fill it with the name the script logs as `ssm: checking`, after saving the current value:
+
 ```bash
 aws ssm put-parameter \
-  --name "/${ENV_NAME}/terraform/root" \
+  --name "$NAME" \
   --type "SecureString" \
   --value "$(cat terraform.tfvars)" \
   --overwrite
@@ -65,6 +67,8 @@ All resources are scoped by environment name with an 8-char hash suffix:
 | Log bucket | `{env}-logs-{suffix}` |
 | Lock table | `{env}-terraform-lock-{suffix}` |
 | SSM parameter | `/{env}/terraform/{dir}` |
+
+`{dir}` is the path inside the repository, so two repositories with Terraform in the same folder share the state in one account. Use a fixed address for several repositories.
 
 ### Fixed address
 
@@ -88,7 +92,9 @@ The other names then follow the address, so several repositories can share one b
 | Lock table | `acme-terraform-state-lock` |
 | SSM parameter | `/terraform/shop/api/prod` |
 
-With workspaces, set `workspace_key_prefix = "shop/api"` and `key = "terraform.tfstate"`: workspace `dev` gets the state `shop/api/dev/terraform.tfstate` and the parameter `/terraform/shop/api/dev`.
+With workspaces, set `workspace_key_prefix = "shop/api"` and `key = "terraform.tfstate"`: workspace `dev` gets the state `shop/api/dev/terraform.tfstate` and the parameter `/terraform/shop/api/dev`. Running in the `default` workspace is rejected: its state would be at the bucket root.
+
+The parameter is tagged with the `owner/name` of the `origin` remote. A repository whose key leads to a parameter tagged with another repository stops before touching anything. To hand a path over, change the `repo` tag.
 
 ### Moving an existing state
 

@@ -10,8 +10,8 @@ set -euo pipefail
 # Supports both CI (TARGET_ENV) and local (AWS_PROFILE) environment resolution.
 # Uses the bucket, key and region of the backend "s3" block when it sets them.
 
-# Command to upload tfvars to SSM (destructive):
-#   aws ssm put-parameter --name /${TFVARS_PARAM}/terraform/root --type "SecureString" --value="$(cat terraform.tfvars)" --overwrite
+# Command to upload tfvars to SSM (destructive), NAME as logged by "ssm: checking":
+#   aws ssm put-parameter --name NAME --type "SecureString" --value="$(cat terraform.tfvars)" --overwrite
 
 # Logging helpers
 _date=$(command -v gdate || command -v date)
@@ -22,6 +22,11 @@ error() { printf '[%s] [ERROR] %s\n' "$($_date '+%Y-%m-%d %H:%M:%S.%3N')" "$*" >
 # Get the absolute path to the Git repository root
 REPO_ROOT=$(git rev-parse --show-toplevel)
 CURRENT_DIR=$(pwd)
+# Get owner/name of the origin remote, empty without one
+REPO=""
+if git remote get-url origin >/dev/null 2>&1; then
+  REPO=$(git remote get-url origin | sed -E 's#\.git$##; s#^.*[:/]([^/]+/[^/]+)$#\1#')
+fi
 
 # Compute the relative path from the repo root to the current directory
 if [[ "$CURRENT_DIR" == "$REPO_ROOT" ]]; then
@@ -76,6 +81,11 @@ if [[ -n "$BUCKET" && -n "$KEY" ]]; then
   if [[ "$WORKSPACE" != "default" ]]; then
     PREFIX=$(backend_attr workspace_key_prefix)
     STATE_PATH="${PREFIX:-env}/$WORKSPACE/$KEY"
+  fi
+  # A state at the bucket root would be shared by every repository
+  if [[ "$STATE_PATH" != */* ]]; then
+    error "backend: state path '$STATE_PATH' has no directory, set TF_WORKSPACE or a key with one."
+    exit 1
   fi
   LOG_BUCKET="$BUCKET-logs"
   TFVARS_PARAM="/terraform/${STATE_PATH%/*}"
@@ -504,13 +514,35 @@ get_tfvars() {
 
   if ! aws ssm get-parameter --name "$TFVARS_PARAM" --with-decryption >/dev/null 2>&1; then
     log "ssm: parameter not found, creating..."
+    local tags_config=""
+    if [[ -n "$REPO" ]]; then
+      tags_config="--tags Key=repo,Value=$REPO"
+    fi
     aws ssm put-parameter \
       --name "$TFVARS_PARAM" \
       --type "SecureString" \
       --description "tfvars for workspace $DIR" \
+      $tags_config \
       --value "empty"
     value="empty"
   else
+    # Check which repository owns the state path, one parameter per path
+    local owner
+    owner=$(aws ssm list-tags-for-resource \
+      --resource-type Parameter \
+      --resource-id "$TFVARS_PARAM" \
+      --query "TagList[?Key=='repo'].Value" \
+      --output text)
+    if [[ -n "$REPO" && -n "$owner" && "$owner" != "$REPO" ]]; then
+      error "ssm: '$TFVARS_PARAM' belongs to '$owner', not '$REPO', use another key."
+      exit 1
+    elif [[ -n "$REPO" && -z "$owner" ]]; then
+      log "ssm: tagging '$TFVARS_PARAM' with repo '$REPO'..."
+      aws ssm add-tags-to-resource \
+        --resource-type Parameter \
+        --resource-id "$TFVARS_PARAM" \
+        --tags "Key=repo,Value=$REPO"
+    fi
     log "ssm: parameter found, downloading..."
     value=$(aws ssm get-parameter \
       --name "$TFVARS_PARAM" \

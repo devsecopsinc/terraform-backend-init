@@ -45,6 +45,7 @@ root=$(mktemp -d); cd "$root"; git init -q .
 retention() { s3 get-object-lock-configuration --bucket "$1" --query ObjectLockConfiguration.Rule.DefaultRetention.Days --output text; }
 config()    { jq -r ".backend.config.$1" .terraform/terraform.tfstate; }
 param()     { ssm get-parameter --name "$1" --with-decryption --query Parameter.Value --output text; }
+owner()     { ssm list-tags-for-resource --resource-type Parameter --resource-id "$1" --query "TagList[?Key=='repo'].Value" --output text; }
 is()        { [[ "$2" == "$3" ]] && pass "$1" || { echo "got '$2', want '$3'"; fail "$1"; }; }
 
 # Names derived from the environment
@@ -64,6 +65,8 @@ is  "derived: retention" "$(retention "$bucket")" 30
 ok  "derived: log bucket" s3 head-bucket --bucket "acme-dev-logs-$suffix"
 is  "derived: SSM placeholder" "$(param /acme-dev/terraform/derived)" empty
 bad "derived: the placeholder stops a plan" "Error" terraform plan -var-file acme-dev.tfvars
+is  "derived: no owner without a remote" "$(owner /acme-dev/terraform/derived)" ""
+git remote add origin git@github.com:acme/shop.git
 unset AWS_DEFAULT_REGION
 
 # Address hardcoded in the backend block
@@ -88,6 +91,10 @@ is  "fixed: policy" "$(s3 get-bucket-policy --bucket shared-state --query Policy
 is  "fixed: retention" "$(retention shared-state)" 30
 is  "fixed: logging" "$(s3 get-bucket-logging --bucket shared-state --query LoggingEnabled.TargetBucket --output text)" shared-state-logs
 is  "fixed: SSM placeholder" "$(param /terraform/shop/api/prod)" empty
+is  "fixed: SSM owner" "$(owner /terraform/shop/api/prod)" acme/shop
+git remote set-url origin https://github.com/acme/other.git
+bad "another repository cannot take the path" "belongs to 'acme/shop'" "$src/init.sh"
+git remote set-url origin git@github.com:acme/shop.git
 bad "fixed: no lock table for native locking" "ResourceNotFound" aws --region us-east-1 dynamodb describe-table --table-name shared-state-lock
 ssm put-parameter --name /terraform/shop/api/prod --type SecureString --value 'x = "top-secret"' --overwrite >/dev/null
 bad "local tfvars are not overwritten" "differs from SSM" "$src/init.sh"
@@ -109,6 +116,13 @@ project "$root/half" '    bucket = "shared-state"
     region = "us-east-1"'
 bad "a bucket without a key is rejected" "both 'bucket' and 'key'" "$src/init.sh"
 
+ssm put-parameter --name /terraform/shop/legacy/prod --type SecureString --value empty >/dev/null
+project "$root/legacy" '    bucket = "shared-state"
+    key    = "shop/legacy/prod/terraform.tfstate"
+    region = "us-east-1"'
+ok  "legacy: init" "$src/init.sh"
+is  "legacy: an untagged parameter gets an owner" "$(owner /terraform/shop/legacy/prod)" acme/shop
+
 # One block, one state per workspace
 export TF_WORKSPACE=dev
 project "$root/worker" '    bucket               = "shared-state"
@@ -129,6 +143,8 @@ rm -r .terraform; export TF_WORKSPACE=dev
 ok  "workspace: back to the first one" "$src/init.sh"
 is  "workspace: the first state is not touched" "$(worker)" "$before"
 unset TF_WORKSPACE
+rm -r .terraform
+bad "workspace: the default one is rejected" "has no directory" "$src/init.sh"
 
 # Move the state of real resources to the new backend
 mkdir "$root/example" && cd "$root/example" && cp "$src/tests/example/main.tf" .
