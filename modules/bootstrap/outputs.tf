@@ -1,4 +1,4 @@
-output "is_prod" {
-  description = "Indicates if the environment is production."
-  value       = var.is_prod
+output "role_arn" {
+  description = "IAM role of the GitHub environment."
+  value       = aws_iam_role.github.arn
 }

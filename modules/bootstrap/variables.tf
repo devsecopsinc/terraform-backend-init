@@ -1,43 +1,26 @@
-variable "env" {
-  description = "Infrastructure environment name and stage(type)."
-  type = object({
-    application = string
-    stage       = string
-  })
+variable "repository" {
+  description = "GitHub repository as owner/name, its workflows in the environment assume the role."
+  type        = string
+
+  validation {
+    condition     = can(regex("^[^/]+/[^/]+$", var.repository))
+    error_message = "The repository must be owner/name."
+  }
 }
 
-variable "region" {
-  description = "Main (current) and AWS global (us-east-1) regions."
-  type = object({
-    current = string
-    global  = string
-  })
+variable "environment" {
+  description = "GitHub environment of the workflows, created by this module."
+  type        = string
 }
 
-variable "is_prod" {
-  description = "Defines if environment is in production."
-  type        = bool
-  default     = false
+variable "deploy_tags" {
+  description = "Tag pattern the environment deploys from, any branch or tag when null."
+  type        = string
+  default     = null
 }
 
 variable "github_iam_restricted" {
   description = "Enables the IAM Deny policy for dangerous actions on the CI/CD role. Set to false to temporarily bypass restrictions."
   type        = bool
   default     = true
-}
-
-variable "github" {
-  description = "GitHub Actions OIDC configuration."
-  type = object({
-    url            = optional(string, "https://token.actions.githubusercontent.com")
-    client_id_list = optional(list(string), ["sts.amazonaws.com"])
-    organization   = string
-    repositories   = list(string)
-  })
-  default = {
-    url            = "https://token.actions.githubusercontent.com"
-    client_id_list = ["sts.amazonaws.com"]
-    organization   = "acme-corp"
-    repositories   = ["acme-infrastructure"]
-  }
 }

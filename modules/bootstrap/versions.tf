@@ -1,18 +1,15 @@
 terraform {
-  required_version = ">= 1.14"
+  required_version = ">= 1.10"
 
+  # The caller pins the versions, the module accepts the ones it was validated with
   required_providers {
     aws = {
       source  = "hashicorp/aws"
-      version = "~> 6.32.0"
+      version = ">= 5.57, < 7.0"
     }
     github = {
       source  = "integrations/github"
-      version = "~> 6.9.0"
-    }
-    tls = {
-      source  = "hashicorp/tls"
-      version = "~> 4.1.0"
+      version = "~> 6.13"
     }
   }
 }

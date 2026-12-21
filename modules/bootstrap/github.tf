@@ -1,21 +1,18 @@
 provider "github" {
-  owner = var.github.organization
+  owner = local.owner
 }
 
 #### IAM
-data "tls_certificate" "github_oidc" {
-  url = "${var.github.url}/.well-known/openid-configuration"
+# One provider per account, created outside of this module
+data "aws_iam_openid_connect_provider" "github" {
+  url = "https://token.actions.githubusercontent.com"
 }
 
-resource "aws_iam_openid_connect_provider" "github" {
-  url             = var.github.url
-  client_id_list  = var.github.client_id_list
-  thumbprint_list = [for cert in data.tls_certificate.github_oidc.certificates : cert.sha1_fingerprint]
-}
+data "aws_region" "current" {}
 
 resource "aws_iam_role" "github" {
   name        = "${local.name}-github"
-  description = "Role for GitHub repositories"
+  description = "Role for GitHub Actions of ${var.repository} in ${var.environment}"
   path        = "/ci/"
 
   assume_role_policy = data.aws_iam_policy_document.github.json
@@ -115,59 +112,52 @@ data "aws_iam_policy_document" "github" {
     actions = ["sts:AssumeRoleWithWebIdentity"]
     principals {
       type        = "Federated"
-      identifiers = [aws_iam_openid_connect_provider.github.arn]
+      identifiers = [data.aws_iam_openid_connect_provider.github.arn]
     }
     condition {
-      test     = "StringLike"
+      test     = "StringEquals"
+      variable = "token.actions.githubusercontent.com:aud"
+      values   = ["sts.amazonaws.com"]
+    }
+    # Only jobs of this environment, GitHub limits it to the refs it deploys from
+    condition {
+      test     = "StringEquals"
       variable = "token.actions.githubusercontent.com:sub"
-      values = [
-        for repo in var.github.repositories : "repo:${var.github.organization}/${repo}:*"
-      ]
+      values   = ["repo:${var.repository}:environment:${var.environment}"]
     }
   }
 }
 
-#### VARIABLES
-locals {
-  repo_list = toset([for repo in var.github.repositories : "${var.github.organization}/${repo}"])
-  github_variables = {
-    AWS_ROLE_ARN = aws_iam_role.github.arn
-    AWS_REGION   = var.region.current
-  }
-  repo_variable_combinations = [
-    for pair in setproduct(local.repo_list, keys(local.github_variables)) : {
-      repo_full_name = pair[0]
-      var_name       = pair[1]
-      var_value      = local.github_variables[pair[1]]
-    }
-  ]
-  github_env_vars = {
-    for item in local.repo_variable_combinations : "${item.repo_full_name}:${item.var_name}" => item
-  }
-}
-
-data "github_repository" "repo" {
-  for_each = local.repo_list
-
-  full_name = each.value
-}
-
+#### GITHUB
 resource "github_repository_environment" "main" {
-  for_each = local.repo_list
+  repository  = local.repository_name
+  environment = var.environment
 
-  repository  = data.github_repository.repo[each.value].name
-  environment = local.name
+  dynamic "deployment_branch_policy" {
+    for_each = var.deploy_tags == null ? [] : [var.deploy_tags]
+    content {
+      protected_branches     = false
+      custom_branch_policies = true
+    }
+  }
+}
+
+resource "github_repository_environment_deployment_policy" "tags" {
+  count = var.deploy_tags == null ? 0 : 1
+
+  repository  = local.repository_name
+  environment = github_repository_environment.main.environment
+  tag_pattern = var.deploy_tags
 }
 
 resource "github_actions_environment_variable" "main" {
-  for_each = local.github_env_vars
-
-  repository    = data.github_repository.repo[each.value.repo_full_name].name
-  environment   = local.name
-  variable_name = each.value.var_name
-  value         = each.value.var_value != "" ? each.value.var_value : "empty"
-
-  lifecycle {
-    ignore_changes = [value]
+  for_each = {
+    AWS_ROLE_ARN = aws_iam_role.github.arn
+    AWS_REGION   = data.aws_region.current.name
   }
+
+  repository    = local.repository_name
+  environment   = github_repository_environment.main.environment
+  variable_name = each.key
+  value         = each.value
 }

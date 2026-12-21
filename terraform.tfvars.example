@@ -1,20 +1,5 @@
-env = {
-  application = "acme-platform"
-  stage       = "staging"
-}
-
-region = {
-  current = "us-east-1"
-  global  = "us-east-1"
-}
-
-is_prod = false
+repository  = "acme/shop"
+environment = "prod"
+deploy_tags = "v*"
 
 github_iam_restricted = true
-
-github = {
-  url            = "https://token.actions.githubusercontent.com"
-  client_id_list = ["sts.amazonaws.com"]
-  organization   = "acme-corp"
-  repositories   = ["acme-infrastructure"]
-}
