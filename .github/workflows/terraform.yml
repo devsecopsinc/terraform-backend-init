@@ -34,8 +34,8 @@ on:
         type: string
         default: ""
     secrets:
-      GH_APP_ID:
-        description: GitHub App of the github provider.
+      GH_APP_CLIENT_ID:
+        description: Client ID of the GitHub App of the github provider.
         required: false
       GH_APP_PRIVATE_KEY:
         description: Private key of the GitHub App.
@@ -120,7 +120,7 @@ jobs:
       TF_INPUT: false
       # Provider versions change only in a commit of .terraform.lock.hcl
       TF_CLI_ARGS_init: -lockfile=readonly
-      HAS_GH_APP: ${{ secrets.GH_APP_ID != '' }}
+      HAS_GH_APP: ${{ secrets.GH_APP_CLIENT_ID != '' }}
     defaults:
       run:
         working-directory: ${{ inputs.working-directory }}
@@ -136,7 +136,7 @@ jobs:
         if: env.HAS_GH_APP == 'true'
         uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
-          app-id: ${{ secrets.GH_APP_ID }}
+          client-id: ${{ secrets.GH_APP_CLIENT_ID }}
           private-key: ${{ secrets.GH_APP_PRIVATE_KEY }}
       - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
