@@ -54,3 +54,12 @@ jobs:
         run: |
           terraform apply -auto-approve -input=false
           aws s3api head-object --bucket example-terraform-state --key shop/api/prod/terraform.tfstate
+
+  # The reusable workflow on this repository: no environment, so only pre-commit runs
+  workflow:
+    uses: ./.github/workflows/terraform.yml
+    permissions:
+      contents: read
+      id-token: write
+    with:
+      dev-environment: ""

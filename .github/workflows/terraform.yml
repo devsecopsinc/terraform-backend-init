@@ -25,6 +25,14 @@ on:
         description: Run in the Terraform workspace named after the environment.
         type: boolean
         default: false
+      prepare:
+        description: Command run in working-directory before the backend is initialized, with AWS access and TARGET_ENV set.
+        type: string
+        default: ""
+      skip:
+        description: Comma-separated pre-commit hooks that CI skips, such as hooks meant only for local commits.
+        type: string
+        default: ""
     secrets:
       GH_APP_ID:
         description: GitHub App of the github provider.
@@ -66,16 +74,32 @@ jobs:
           echo "target-env=$(.terraform-backend-init/target-env.sh)" >> "$GITHUB_OUTPUT"
 
   pre-commit:
+    needs: init
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install pre-commit
+        run: pip install pre-commit==4.7.0
+      # The Terraform hooks call terraform, tflint and trivy from PATH
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ needs.init.outputs.tf-version }}
+          terraform_wrapper: false
+      - uses: terraform-linters/setup-tflint@6ffdbaa3be476b3431f7275c26966ef32ff60337 # v6.3.2
+        with:
+          tflint_version: v0.66.0
+      - uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
+        with:
+          version: v0.77.0
       - name: Run pre-commit
         env:
+          SKIP: ${{ inputs.skip }}
           # tflint downloads its plugins from GitHub
           GITHUB_TOKEN: ${{ github.token }}
-        run: |
-          docker run --rm -e "USERID=$(id -u):$(id -g)" -e GITHUB_TOKEN -v "$PWD:/lint" -w /lint \
-            ghcr.io/antonbabenko/pre-commit-terraform:v1.110.0@sha256:53b6bdf0fee181281c38a34a049e4fd1040aace981e2adffca78de32958290ed run --all-files
+        run: pre-commit run --all-files
 
   terraform:
     needs:
@@ -122,6 +146,11 @@ jobs:
         with:
           terraform_version: ${{ needs.init.outputs.tf-version }}
           terraform_wrapper: false
+      - name: Prepare
+        if: inputs.prepare != ''
+        env:
+          PREPARE: ${{ inputs.prepare }}
+        run: bash -euo pipefail -c "$PREPARE"
       - name: Initialize backend
         run: '"$GITHUB_WORKSPACE/.terraform-backend-init/init.sh"'
       - name: Terraform validate
