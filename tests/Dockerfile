@@ -1,4 +1,4 @@
-FROM hashicorp/terraform:1.14.3 AS terraform
+FROM hashicorp/terraform:1.17.3 AS terraform
 # The last Terraform minor release with its own backend endpoint options, and no native S3 locking
 FROM hashicorp/terraform:1.5.7 AS terraform-old
 
